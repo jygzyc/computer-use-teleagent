@@ -10,7 +10,7 @@
 你已经在电脑上登录了 TeleAgent，并有自己的积分或套餐，但常用的 AI 工具只能调 API，用不上它？本项目用**纯 JavaScript 界面自动化（Computer Use）**模拟人在 TeleAgent 桌面窗口里提问、等待完成、读取回答，再把结果包装成标准的 `/v1/chat/completions` 接口。整个过程不需要另外申请 API Key，直接复用本机已登录的 TeleAgent 账号。
 
 > [!IMPORTANT]
-> **非官方工具，仅供技术研究学习。** 本项目与 TeleAgent 及其所属主体（中国电信、天翼云、星辰等）以及 Magpie **均无任何官方关系**。通过自动化模拟人工操作**可能触发平台风控、消耗账号积分，甚至导致账号被限制或封禁**。本项目按“原样”提供，**本项目方不承担任何责任，一切风险与后果均由使用方自行承担**。下载、安装或使用即视为同意文末的[免责声明](#免责声明)。
+> **非官方工具，仅供技术研究学习。** 本项目与 TeleAgent 及其所属主体（中国电信、天翼云、星辰等）以及 Magpie **均无任何官方关系**。通过自动化模拟人工操作**可能触发平台风控、消耗账号积分，甚至导致账号被限制或封禁**。本项目按“原样”提供，**本项目方不承担任何责任，一切风险与后果均由使用方自行承担**。若天翼 / TeleAgent 权利方认为本项目侵权并提出异议，将立即删除、下架。下载、安装或使用即视为同意文末的[免责声明](#免责声明)。
 
 ## 核心特点
 
@@ -175,7 +175,7 @@ node sessions.mjs delete-ids "ses_..." "ses_..."     # 按明确的会话 ID 删
 - `npm run format:check`：检查代码与文档格式（`npm run format` 可自动格式化）。
 - `npm pack --dry-run`：预览 `.tgz` 插件包包含的文件列表（`npm pack` 实际生成安装包）。
 - `npm test`：执行真实端到端测试（`tests/real.mjs`，无 mock，需本机 TeleAgent 已登录并解锁屏幕，会消耗少量积分；测试仅按明确的 `sessionIds` 清理本次测试新建的会话）。
-- 仓库包含 `.github/workflows/ci.yml`：推送到 `main` 或提交 Pull Request 时，会在 GitHub 的 Windows / macOS / Linux 与 Node 22 / 24 矩阵上自动执行语法、模块导入、格式和打包检查。
+- 仓库包含 `.github/workflows/ci.yml`：推送到 `main` 或提交 Pull Request 时，会在 `ubuntu-latest` 环境下按 **Node 22 / Node 24 版本矩阵**自动执行格式、语法和打包预检。
 
 ---
 
@@ -236,5 +236,9 @@ node sessions.mjs delete-ids "ses_..." "ses_..."     # 按明确的会话 ID 删
     对于任何第三方对本项目进行的 **fork、修改、二次打包、重命名分发或商业售卖**，其修改内容和分发行为均非本项目方所为，使用方选择从非官方渠道获取或使用衍生版本的一切风险由该使用方自行承担。严禁任何主体利用本项目从事违法犯罪行为、侵犯他人合法权益、绕过平台安全机制或恶意破坏服务；此类行为均属于行为人的个人独立行为，与本项目方无关。
     本免责声明各项条款之间相互独立，若其中任何一条或多条被有管辖权的机构认定为全部或部分无效、不可执行，**不影响其余条款继续有效并全面适用**。
 
+13. **权利方异议与立即删除、下架承诺（天翼 / TeleAgent 权利保护）**
+    若 **TeleAgent、天翼（包括但不限于中国电信、天翼云及相关运营、法务或知识产权管理主体）**或其授权代表认为本项目（包括本仓库中的全部或部分代码、文档、README、名称、图标、插件描述、截图、构建产物、Release 附件及其衍生分发内容）侵犯其著作权、商标权、专利权、商业秘密、软件许可权益、其他合法权益，或认为本项目对其产品声誉、品牌或商业运营造成不利影响而提出异议（无论通过 GitHub Issue、GitHub 版权/DMCA 投诉、电子邮件、公开声明或其他口头/书面方式提出），**本项目方将在收到通知后不作争议、不作抗辩，立即删除并下架由本项目方控制的本项目公开仓库、相关代码内容、Release 及附件和插件分发包（原则上在收到有效通知后 24 小时内，或在平台允许的最短时间内完成）**，并停止一切相关展示与分发。
+    使用方理解并同意：本项目因权利方提出上述异议而被删除、下架、清空或无法访问，属于本项目的正常风险处置，**不构成对本项目方或使用方的任何违约、侵权或赔偿责任事由**，本项目方亦无义务保存备份、继续提供或恢复分发。对于已下载至使用方本地的副本，使用方应自行评估继续持有的合法性并独立承担一切后果；任何第三方 fork、转载或二次分发的内容同样须尊重权利方的下架要求，本项目方将积极配合权利方处理相关事宜。
+
 **English Summary (For convenience only; the Chinese text above governs in case of any discrepancy):**
-This software (`computer-use-teleagent`) is provided for pure technical research and educational purposes only and is not affiliated with, endorsed by, or authorized by TeleAgent, Magpie, OpenCode, or any related entity. It is provided **"AS IS"** without warranties of any kind. Automation and simulated user input may violate third-party terms of service and may cause account suspension, permanent bans, consumption of credits/points, clipboard or file modifications, local command execution, or data leakage. **The user assumes sole and full legal, financial, and technical responsibility for all actions taken on their machine or accounts.** To the maximum extent permitted by applicable law, the developers, maintainers, copyright holders, contributors, and distributors ("Project Parties") disclaim all liability for any direct or indirect damages. Users waive any claims against Project Parties and agree to indemnify and hold Project Parties harmless from all third-party claims, fines, and expenses arising from the user's use, misuse, or distribution of this software. Obtaining, installing, or using this project constitutes full and unconditional acceptance of these terms; otherwise, do not use it and delete all copies immediately.
+This software (`computer-use-teleagent`) is provided for pure technical research and educational purposes only and is not affiliated with, endorsed by, or authorized by TeleAgent, Magpie, OpenCode, or any related entity. It is provided **"AS IS"** without warranties of any kind. Automation and simulated user input may violate third-party terms of service and may cause account suspension, permanent bans, consumption of credits/points, clipboard or file modifications, local command execution, or data leakage. **The user assumes sole and full legal, financial, and technical responsibility for all actions taken on their machine or accounts.** To the maximum extent permitted by applicable law, the developers, maintainers, copyright holders, contributors, and distributors ("Project Parties") disclaim all liability for any direct or indirect damages. Users waive any claims against Project Parties and agree to indemnify and hold Project Parties harmless from all third-party claims, fines, and expenses arising from the user's use, misuse, or distribution of this software. **If Tianyi, TeleAgent, or their authorized representatives object to this project on infringement or other legal grounds, the project repository, releases, and distribution packages controlled by the Project Parties will be taken down and deleted immediately upon notice without dispute or compensation.** Obtaining, installing, or using this project constitutes full and unconditional acceptance of these terms; otherwise, do not use it and delete all copies immediately.
