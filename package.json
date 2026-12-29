@@ -1,0 +1,66 @@
+{
+  "name": "computer-use-teleagent",
+  "version": "0.1.0",
+  "description": "TeleAgent desktop as a standard OpenAI-compatible HTTP provider via pure-JS computer use (works standalone or as a Magpie/OpenCode plugin)",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    ".": "./opencode2.mjs"
+  },
+  "files": [
+    "index.mjs",
+    "opencode.mjs",
+    "opencode2.mjs",
+    "teleagent.mjs",
+    "openai.mjs",
+    "prompt.mjs",
+    "quota.mjs",
+    "store.mjs",
+    "server.mjs",
+    "sessions.mjs",
+    "macos/",
+    "tests/real.mjs",
+    "README.md"
+  ],
+  "scripts": {
+    "app": "bash macos/install.sh",
+    "start": "node server.mjs",
+    "test": "node tests/real.mjs",
+    "sessions": "node sessions.mjs",
+    "format": "prettier --write \"**/*.mjs\" \"*.md\" package.json",
+    "format:check": "prettier --check \"**/*.mjs\" \"*.md\" package.json"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "magpie": {
+    "name": "Computer Use TeleAgent",
+    "summary": {
+      "en": "Use TeleAgent desktop via pure-JS computer use as an OpenAI-compatible model provider.",
+      "zh": "用纯 JS 桌面自动化把本机 TeleAgent 客户端变成 OpenAI 兼容模型供应商。"
+    },
+    "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23125ccc'/%3E%3Cpath d='M15 20h34v24H15z' fill='none' stroke='white' stroke-width='4'/%3E%3Cpath d='M25 32h14M32 25v14' stroke='white' stroke-width='4'/%3E%3C/svg%3E",
+    "maxConcurrency": 8
+  },
+  "license": "MIT",
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "teleagent",
+    "computer-use",
+    "cua",
+    "openai-compatible"
+  ],
+  "dependencies": {
+    "@trycua/cua-driver": "0.73.7"
+  },
+  "devDependencies": {
+    "prettier": "3.10.2"
+  },
+  "prettier": {
+    "singleQuote": true,
+    "printWidth": 110
+  }
+}
