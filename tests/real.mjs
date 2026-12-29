@@ -313,8 +313,21 @@ try {
       (r) => ({ ok: true, r }),
       (e) => ({ ok: false, e, message: e.message }),
     );
-    setTimeout(() => acA.abort(), 10000);
+    // Abort only after session A's prompt has landed in SQLite and had time to start running.
+    // A fixed 10s timer raced slow UI submits and aborted A before its Run click (no session A row).
+    const stopTimer = (async () => {
+      for (let i = 0; i < 100; i++) {
+        if (store.sessionIdsForPrompts([promptA], { sinceMs: aMs }).length) {
+          await sleep(1500);
+          acA.abort();
+          return;
+        }
+        await sleep(300);
+      }
+      acA.abort();
+    })();
     const [ra, rb] = await Promise.all([pa, pb]);
+    await stopTimer;
     assert.equal(ra.ok, false, 'aborted session A unexpectedly succeeded');
     assert.ok(rb.ok, `sibling B failed: ${rb.message}`);
     assert.ok(

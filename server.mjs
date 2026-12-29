@@ -159,9 +159,32 @@ export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.
       } else res.end();
     }
   });
+  const listenOnce = () =>
+    new Promise((resolve, reject) => {
+      const onErr = (e) => {
+        server.off('listening', onOk);
+        reject(e);
+      };
+      const onOk = () => {
+        server.off('error', onErr);
+        resolve();
+      };
+      server.once('error', onErr);
+      server.once('listening', onOk);
+      server.listen(port, host);
+    });
   return {
     server,
-    listen: () => new Promise((resolve) => server.listen(port, host, resolve)),
+    async listen({ retries = 20 } = {}) {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await listenOnce();
+        } catch (e) {
+          if (e?.code !== 'EADDRINUSE' || attempt >= retries) throw e;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+    },
     async close() {
       server.closeAllConnections?.();
       server.close();
@@ -181,7 +204,15 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   });
   const ppid = process.ppid;
   const wd = setInterval(() => {
-    if (process.ppid !== ppid) bridge.close().then(() => process.exit(0));
+    let parentGone = process.ppid !== ppid;
+    if (!parentGone) {
+      try {
+        process.kill(ppid, 0);
+      } catch (e) {
+        if (e?.code === 'ESRCH') parentGone = true;
+      }
+    }
+    if (parentGone) bridge.close().then(() => process.exit(0));
   }, 1500);
   wd.unref();
   process.on('SIGTERM', () => bridge.close().then(() => process.exit(0)));

@@ -5,7 +5,13 @@ import zlib from 'node:zlib';
 
 const GZIP_MAGIC = Buffer.from([0x1f, 0x8b, 0x08]);
 
-function parseJsonBody(buf) {
+function extractResponses(buf) {
+  const out = [];
+  const push = (j, off) => {
+    if (j && typeof j === 'object' && j.code === 200 && j.data && typeof j.data === 'object') {
+      out.push({ data: j.data, off });
+    }
+  };
   let p = 0;
   while ((p = buf.indexOf(GZIP_MAGIC, p)) >= 0) {
     const off = p;
@@ -15,27 +21,26 @@ function parseJsonBody(buf) {
     if (flg & 0xe0) continue;
     try {
       let q = off + 10;
-      if (flg & 4) {
-        q += 2 + buf.readUInt16LE(q);
-      }
+      if (flg & 4) q += 2 + buf.readUInt16LE(q);
       if (flg & 8) {
-        while (buf[q] !== 0) q++;
+        while (buf[q] !== 0 && q < buf.length) q++;
         q++;
       }
       if (flg & 16) {
-        while (buf[q] !== 0) q++;
+        while (buf[q] !== 0 && q < buf.length) q++;
         q++;
       }
       if (flg & 2) q += 2;
       if (q >= buf.length) continue;
       // Raw deflate stops at its final block and ignores trailing cache records.
-      const j = JSON.parse(zlib.inflateRawSync(buf.subarray(q)).toString('utf8').trim());
-      if (j && typeof j === 'object') return j;
+      push(JSON.parse(zlib.inflateRawSync(buf.subarray(q)).toString('utf8').trim()), off);
     } catch {}
   }
   let idx = 0;
   while ((idx = buf.indexOf('{"code":', idx)) >= 0) {
+    const start = idx;
     const s = buf.subarray(idx).toString('utf8');
+    idx += 8;
     let depth = 0,
       inStr = false,
       esc = false,
@@ -63,12 +68,11 @@ function parseJsonBody(buf) {
     }
     if (end > 0) {
       try {
-        return JSON.parse(s.slice(0, end));
+        push(JSON.parse(s.slice(0, end)), start);
       } catch {}
     }
-    idx += 8;
   }
-  return null;
+  return out.sort((a, b) => b.off - a.off);
 }
 
 function userDataRoots(env = process.env) {
@@ -119,65 +123,69 @@ export function readTeleAgentQuota({ maxAgeMs = 8000 } = {}) {
   if (memo.value && Date.now() - memo.at < maxAgeMs) return memo.value;
 
   const today = localDateStr();
-  const wanted = [
-    { tag: 'userCenter', match: 'portal/companyStore/userCenter', rank: 3 },
-    { tag: 'benefitsMy', match: 'portal/benefits/my', rank: 2 },
-    { tag: 'todayOverview', match: `usage/stats/overview?startDate=${today}&endDate=${today}`, rank: 1 },
-  ];
   const best = new Map();
+  const files = [];
 
   for (const dir of cacheDirs()) {
-    let files = [];
+    let names = [];
     try {
-      files = fs.readdirSync(dir);
+      names = fs.readdirSync(dir);
     } catch {
       continue;
     }
-    for (const f of files) {
-      if (!f.endsWith('_0')) continue;
-      const fp = join(dir, f);
-      let fd;
-      let headStr = '';
-      let mtimeMs = 0;
+    for (const f of names) {
+      // macOS/Linux simple cache uses "<hash>_0"; Windows blockfile uses data_* and f_*.
+      if (!f.endsWith('_0') && !/^data_\d+$/.test(f) && !/^f_[0-9a-f]+$/i.test(f)) continue;
       try {
-        fd = fs.openSync(fp, 'r');
-        const head = Buffer.alloc(2048);
-        const n = fs.readSync(fd, head, 0, head.length, 0);
-        fs.closeSync(fd);
-        fd = null;
-        headStr = head.subarray(0, n).toString('latin1');
-        mtimeMs = fs.statSync(fp).mtimeMs;
-      } catch {
-        if (fd != null) {
-          try {
-            fs.closeSync(fd);
-          } catch {}
+        const fp = join(dir, f);
+        const st = fs.statSync(fp);
+        if (st.isFile() && st.size > 0 && st.size <= 64 * 1024 * 1024) {
+          files.push({ fp, mtimeMs: st.mtimeMs });
         }
-        continue;
+      } catch {}
+    }
+  }
+  // Newest cache file first; within a file extractResponses orders newest byte offset first.
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  for (const f of files) {
+    if (best.has('userCenter') && best.has('benefitsMy') && best.has('todayOverview')) break;
+    let buf, entries;
+    try {
+      buf = fs.readFileSync(f.fp);
+      entries = extractResponses(buf);
+    } catch {
+      continue;
+    }
+    let raw;
+    for (const e of entries) {
+      const d = e.data;
+      if (
+        !best.has('userCenter') &&
+        d.current_points_balance != null &&
+        Number.isFinite(Number(d.current_points_balance))
+      ) {
+        best.set('userCenter', { json: d, mtimeMs: f.mtimeMs });
+      } else if (
+        !best.has('benefitsMy') &&
+        d.pointsBalance != null &&
+        Number.isFinite(Number(d.pointsBalance))
+      ) {
+        best.set('benefitsMy', { json: d, mtimeMs: f.mtimeMs });
       }
-      for (const w of wanted) {
-        if (!headStr.includes(w.match)) continue;
-        const cur = best.get(w.tag);
-        if (!cur || w.rank > cur.rank || (w.rank === cur.rank && mtimeMs > cur.mtimeMs)) {
-          best.set(w.tag, { tag: w.tag, fp, mtimeMs, rank: w.rank });
+      if (!best.has('todayOverview') && d.pointsUsed != null && Number.isFinite(Number(d.pointsUsed))) {
+        raw ??= buf.toString('latin1');
+        const seg = raw.slice(Math.max(0, e.off - 32768), e.off + 65536);
+        if (seg.includes('usage/stats/overview') && seg.includes(today)) {
+          best.set('todayOverview', { json: d, mtimeMs: f.mtimeMs });
         }
       }
     }
   }
 
-  const load = (entry) => {
-    if (!entry) return null;
-    try {
-      const j = parseJsonBody(fs.readFileSync(entry.fp));
-      return j?.code === 200 && j.data ? { json: j.data, mtimeMs: entry.mtimeMs } : null;
-    } catch {
-      return null;
-    }
-  };
-
-  const uc = load(best.get('userCenter'));
-  const bm = load(best.get('benefitsMy'));
-  const ov = load(best.get('todayOverview'));
+  const uc = best.get('userCenter') || null;
+  const bm = best.get('benefitsMy') || null;
+  const ov = best.get('todayOverview') || null;
 
   let balance = null;
   let balanceMtime = 0;

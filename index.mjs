@@ -37,15 +37,30 @@ export function resolveNodeBin() {
 
 export function launchNodeBridge(configFile) {
   const script = fileURLToPath(new URL('./server.mjs', import.meta.url));
-  const child = spawn(resolveNodeBin(), [script], {
-    cwd: dirname(script),
-    env: { ...process.env, CUT_BRIDGE_FILE: configFile },
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-  });
-  child.on?.('error', () => {});
-  child.unref?.();
+  const logFile = join(dirname(configFile), 'bridge.log');
+  let fd = 'ignore';
+  try {
+    fs.mkdirSync(dirname(configFile), { recursive: true, mode: 0o700 });
+    if (fs.existsSync(logFile) && fs.statSync(logFile).size > 1024 * 1024) {
+      fs.writeFileSync(logFile, '');
+    }
+    fd = fs.openSync(logFile, 'a');
+  } catch {
+    fd = 'ignore';
+  }
+  try {
+    const child = spawn(resolveNodeBin(), [script], {
+      cwd: dirname(script),
+      env: { ...process.env, CUT_BRIDGE_FILE: configFile },
+      detached: true,
+      stdio: ['ignore', fd, fd],
+      windowsHide: true,
+    });
+    child.on?.('error', () => {});
+    child.unref?.();
+  } finally {
+    if (typeof fd === 'number') fs.closeSync(fd);
+  }
 }
 
 const run = promisify(execFile);
@@ -252,7 +267,7 @@ export function createPlugin({
       id: ID,
       async models() {
         try {
-          const r = await bridgeFetch('/v1/models', { signal: AbortSignal.timeout(25000) }, false);
+          const r = await bridgeFetch('/v1/models', { signal: AbortSignal.timeout(25000) }, true);
           const data = r.ok ? await r.json() : null;
           if (!Array.isArray(data?.data) || !data.data.length) throw new Error('Bridge model list empty');
           cached = data.data;

@@ -157,13 +157,20 @@ function pickerRowEntries(nodes, catalog) {
   const out = [];
   for (let i = heading + 1; i < nodes.length; i++) {
     const n = nodes[i];
-    if ((n.role !== 'AXCheckBox' && n.role !== 'MenuItem') || n.enabled === false) continue;
+    if (n.enabled === false) continue;
     const v = String(n.val ?? n.value ?? '');
     const hasValueFlag = v === '0' || v === '1';
-    // macOS exposes value '0'/'1'; Windows UIA exposes ToggleState in `selected`.
     if (!hasValueFlag && typeof n.selected !== 'boolean') continue;
     const label = clean(n.label);
-    const hit = names.find((c) => label.startsWith(c.displayName));
+    if (!label) continue;
+    const hit = names.find((c) => label === c.displayName || label.startsWith(`${c.displayName} `));
+    // macOS rows are checkboxes/menu items; Windows UIA exposes model rows as wide AXButtons.
+    // Non-model footer buttons like 模型设置 have neither a catalog match nor a boolean selected state.
+    if (n.role === 'AXButton') {
+      if (!hit) continue;
+    } else if (n.role !== 'AXCheckBox' && n.role !== 'MenuItem') {
+      continue;
+    }
     const name = hit ? hit.displayName : label.split(/\s+/)[0];
     const id = hit?.modelID || safeId(name);
     if (!name || !id) continue;
@@ -371,7 +378,7 @@ export class TeleAgent {
     return this.driver;
   }
 
-  async callTool(name, args) {
+  async callTool(name, args, attempt = 0) {
     const driver = await this.getDriver();
     const r = await driver.callTool(name, JSON.stringify(args));
     // UniFFI ToolResult carries structured results in structuredJson and a human summary in text.
@@ -392,7 +399,14 @@ export class TeleAgent {
       }
     }
     if (r?.isError || inner?.isError) {
-      throw new Error(inner?.message || inner?.error || text || `${name} failed`);
+      const msg = inner?.message || inner?.error || text || `${name} failed`;
+      const m = String(msg).match(/unknown (?:argument|field)\s+[`'"]?([A-Za-z0-9_]+)/i);
+      if (m && attempt < 4 && Object.prototype.hasOwnProperty.call(args, m[1])) {
+        const next = { ...args };
+        delete next[m[1]];
+        return this.callTool(name, next, attempt + 1);
+      }
+      throw new Error(msg);
     }
     return { text, inner };
   }
@@ -528,32 +542,24 @@ export class TeleAgent {
           element_token: token,
           action: 'press',
           delivery_mode: 'background',
-          post_action_wait: 'none',
         });
       }
       return this.callTool('click', {
         element_token: token,
         window_id: w.wid,
         delivery_mode: 'foreground',
-        post_action_wait: 'none',
       });
     }
     return this.callTool('click', {
       pid: w.pid,
       window_id: w.wid,
       delivery_mode: mode,
-      post_action_wait: 'none',
     });
   }
 
   escFg(w) {
-    return this.callTool('press_key', {
-      pid: w.pid,
-      window_id: w.wid,
-      key: 'escape',
-      delivery_mode: 'foreground',
-      post_action_wait: 'none',
-    }).catch(() => {});
+    // Background key post first (press() falls back to foreground only on driver error).
+    return this.press(w, 'escape').catch(() => {});
   }
 
   // Key events are posted to the exact window WITHOUT element_token (token focus triggers pixel focus);
@@ -561,11 +567,7 @@ export class TeleAgent {
   async press(w, key, modifiers) {
     const base = { pid: w.pid, window_id: w.wid, key, ...(modifiers ? { modifiers } : {}) };
     try {
-      return await this.callTool('press_key', {
-        ...base,
-        delivery_mode: 'background',
-        post_action_wait: 'none',
-      });
+      return await this.callTool('press_key', { ...base, delivery_mode: 'background' });
     } catch {
       return this.callTool('press_key', { ...base, delivery_mode: 'foreground' });
     }
@@ -578,7 +580,6 @@ export class TeleAgent {
         window_id: w.wid,
         keys,
         delivery_mode: m,
-        post_action_wait: 'none',
       });
     if (mode) return send(mode);
     try {
@@ -595,11 +596,11 @@ export class TeleAgent {
     );
   }
 
-  async clickSelector(w, nodes) {
+  async clickSelector(w, nodes, mode = 'background') {
     const sel = this.findSelector(nodes);
     if (!sel) throw new Error('TeleAgent model selector not found');
     try {
-      await this.click(w, sel, 'background');
+      await this.click(w, sel, mode);
     } catch {
       await this.click(w, sel, 'foreground');
     }
@@ -612,30 +613,35 @@ export class TeleAgent {
   async closePicker(w) {
     for (let i = 0; i < 8; i++) {
       const nodes = await this.read(w);
-      if (!this.isPickerOpen(nodes)) return;
+      if (!this.isPickerOpen(nodes)) {
+        await sleep(150);
+        return;
+      }
       if (i % 2 === 0) await this.escFg(w);
-      else await this.clickSelector(w, nodes).catch(() => {});
-      await sleep(200);
+      else await this.clickSelector(w, nodes, 'background').catch(() => {});
+      await sleep(250);
     }
   }
 
-  async openPicker(w, catalog) {
+  async openPicker(w, catalog, openMode = 'background') {
     const initial = await this.read(w);
     if (this.isPickerOpen(initial)) await this.closePicker(w);
-    let nodes = await this.read(w);
-    await this.clickSelector(w, nodes);
+    await this.clickSelector(w, await this.read(w), openMode);
     const cat = catalog || loadCatalog();
-    let lastKey = '';
-    for (let i = 0; i < 20; i++) {
-      await sleep(150);
-      nodes = await this.read(w);
-      // If a background PostMessage click was silently dropped (Windows Chromium), retry foreground once.
-      if (i === 6 && !this.isPickerOpen(nodes)) {
-        const sel = this.findSelector(nodes);
-        if (sel) await this.click(w, sel, 'foreground').catch(() => {});
+    let lastKey = '',
+      misses = 0;
+    for (let i = 0; i < 28; i++) {
+      await sleep(200);
+      const nodes = await this.read(w);
+      if (!this.isPickerOpen(nodes)) {
+        misses++;
+        // Background click normally opens in <200ms. Only after ~1.6s still closed, front once to unstick.
+        if (misses >= 8 && misses % 8 === 0) {
+          await this.clickSelector(w, nodes, 'foreground').catch(() => {});
+        }
         continue;
       }
-      if (!this.isPickerOpen(nodes)) continue;
+      misses = 0;
       const rows = pickerRowEntries(nodes, cat);
       const key = rows.map((r) => `${r.m.id}:${r.m.selected}`).join('|');
       if (rows.length && key === lastKey) return rows;
@@ -708,25 +714,6 @@ export class TeleAgent {
     return this.known;
   }
 
-  selectedModelLabel(nodes) {
-    const sel = this.findSelector(nodes);
-    if (!sel) return '';
-    const idx = nodes.indexOf(sel);
-    for (let i = idx + 1; i < Math.min(nodes.length, idx + 6); i++) {
-      const n = nodes[i];
-      if (n.role === 'AXStaticText') return clean(n.value || n.label);
-    }
-    const near = nodes.find(
-      (n) =>
-        n.role === 'AXStaticText' &&
-        n.frame &&
-        sel.frame &&
-        Math.abs(n.frame.x - sel.frame.x) < 120 &&
-        Math.abs(n.frame.y - sel.frame.y) < 30,
-    );
-    return near ? clean(near.value || near.label) : '';
-  }
-
   findPickerRow(rows, model) {
     return (
       rows.find((r) => r.m.id === model.id && (!model.name || r.m.name === model.name)) ||
@@ -737,46 +724,30 @@ export class TeleAgent {
 
   async selectModel(w, model, signal) {
     signal?.throwIfAborted();
-    if (model.name && this.selectedModelLabel(await this.read(w)) === model.name) return;
-    await this.openPicker(w);
-    let match = null;
-    for (let step = 0; step < 8 && !match; step++) {
+    const matches = (m) => !!m && ((model.id && m.id === model.id) || (model.name && m.name === model.name));
+    for (let step = 0; step < 4; step++) {
       signal?.throwIfAborted();
-      const nodes = await this.read(w);
-      if (!this.isPickerOpen(nodes)) break;
-      match = this.findPickerRow(pickerRowEntries(nodes, loadCatalog()), model);
-      if (!match) await this.scrollPicker(w, 'down');
-    }
-    if (!match) {
-      await this.closePicker(w);
-      throw new Error(`Model ${model.id} is not in the TeleAgent picker`);
-    }
-    if (!match.m.selected) {
-      await this.click(w, match.node, 'background').catch(() => {});
-      let verified = false;
-      for (let i = 0; i < 12; i++) {
-        await sleep(150);
-        const nodes = await this.read(w);
-        if (this.selectedModelLabel(nodes) === match.m.name) {
-          verified = true;
-          break;
+      const mode = step < 2 ? 'background' : 'foreground';
+      const rows = await this.openPicker(w, undefined, mode);
+      try {
+        if (matches(rows.find((r) => r.m.selected)?.m)) return;
+        if (step === 3) break;
+        let entry = this.findPickerRow(rows, model);
+        for (let i = 0; i < 8 && !entry; i++) {
+          signal?.throwIfAborted();
+          await this.scrollPicker(w, 'down');
+          const nodes = await this.read(w);
+          if (!this.isPickerOpen(nodes)) break;
+          entry = this.findPickerRow(pickerRowEntries(nodes, loadCatalog()), model);
         }
-      }
-      // Silent background click no-op fallback: reopen if closed and click the row in foreground.
-      if (!verified) {
-        const freshRows = await this.openPicker(w);
-        const row =
-          freshRows.find((r) => r.m.id === model.id && r.m.name === model.name) ||
-          freshRows.find((r) => r.m.id === model.id);
-        if (row) await this.click(w, row.node, 'foreground');
-        await sleep(250);
+        if (!entry) throw new Error(`Model ${model.id || model.name} is not in the TeleAgent picker`);
+        await this.click(w, entry.node, mode);
+        await sleep(450, signal);
+      } finally {
+        await this.closePicker(w);
       }
     }
-    await this.closePicker(w);
-    const after = await this.read(w);
-    if (this.selectedModelLabel(after) !== match.m.name) {
-      throw new Error('TeleAgent model selection was not verified. Nothing submitted');
-    }
+    throw new Error('TeleAgent model selection was not verified. Nothing submitted');
   }
 
   isSidebarExpanded(nodes) {
@@ -859,7 +830,10 @@ export class TeleAgent {
 
   async newTask(w, signal) {
     signal?.throwIfAborted();
-    await this.escFg(w);
+    // Never send Escape blindly: Escape on an in-flight conversation view aborts its running task.
+    const cur = await this.read(w);
+    if (this.isPickerOpen(cur)) await this.closePicker(w);
+    else if (this.isPermMenuOpen(cur)) await this.closePermMenu(w);
     await this.ensureSidebarOpen(w, signal);
     for (let attempt = 0; attempt < 4; attempt++) {
       signal?.throwIfAborted();
@@ -890,7 +864,9 @@ export class TeleAgent {
 
   permMenuItems(nodes) {
     return nodes.filter(
-      (n) => (n.role === 'AXMenuItem' || n.role === 'MenuItem') && /默认权限|全自动执行/.test(clean(n.label)),
+      (n) =>
+        (n.role === 'AXMenuItem' || n.role === 'MenuItem' || n.role === 'RadioButton') &&
+        /默认权限|全自动执行/.test(clean(n.label)),
     );
   }
 
@@ -906,7 +882,7 @@ export class TeleAgent {
           n.enabled !== false,
       );
       if (!btnPop) throw new Error('TeleAgent permission dropdown not found');
-      await this.click(w, btnPop.token, 'foreground').catch(() => {});
+      await this.click(w, btnPop, attempt < 2 ? 'background' : 'foreground').catch(() => {});
       for (let i = 0; i < 12; i++) {
         await sleep(150, signal);
         nodes = await this.read(w);
@@ -928,7 +904,7 @@ export class TeleAgent {
 
   async ensurePermission(w, mode = '全自动执行', signal) {
     const isChecked = (n) => String(n.value) === '1' || n.selected === true;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       signal?.throwIfAborted();
       const nodes = await this.openPermMenu(w, signal);
       const item = this.permMenuItems(nodes).find((n) => clean(n.label).startsWith(mode));
@@ -940,14 +916,10 @@ export class TeleAgent {
         await this.closePermMenu(w);
         return true;
       }
-      await this.click(w, item, 'background').catch(() => {});
+      const modeClick = attempt < 2 ? 'background' : 'foreground';
+      await this.click(w, item, modeClick).catch(() => {});
       await sleep(300, signal);
-      // Selection normally closes the menu; close any leftover menu and verify checked state once.
       await this.closePermMenu(w);
-      const verify = await this.openPermMenu(w, signal);
-      const m = this.permMenuItems(verify).find((n) => clean(n.label).startsWith(mode));
-      await this.closePermMenu(w);
-      if (m && isChecked(m)) return true;
     }
     throw new Error(`Could not verify TeleAgent permission set to ${mode}`);
   }
@@ -1069,8 +1041,8 @@ export class TeleAgent {
     throw Object.assign(new Error('TeleAgent did not start task after Run click'), { status: 502 });
   }
 
-  // Copies the assistant reply's own Markdown via TeleAgent's 带格式复制 button. Electron only
-  // writes the clipboard on a trusted click, so this uses a foreground click (Cua restores the prior app).
+  // Copies the assistant reply's own Markdown via TeleAgent's 带格式复制 button: background click
+  // first, foreground trusted click only if background did not update the clipboard.
   async copyMarkdown(w, nodes, prompt, signal) {
     const b = answerBounds(nodes, prompt);
     if (!b) return null;
@@ -1086,7 +1058,7 @@ export class TeleAgent {
         const sentinel = `__cut_copy_${Date.now()}_${Math.random().toString(36).slice(2)}__`;
         await this.callTool('clipboard_write', { text: sentinel });
         try {
-          await this.click(w, btnNode, 'foreground');
+          await this.click(w, btnNode, attempt === 0 ? 'background' : 'foreground');
         } catch {
           continue;
         }
@@ -1236,7 +1208,7 @@ export class TeleAgent {
       if (!rNow || !moreNode) throw new Error(`Row "${found.label}" not visible in sidebar`);
       const mx = moreNode.frame?.x ?? 0;
       const my = moreNode.frame?.y ?? 0;
-      await this.click(w, rNow.moreToken, 'foreground').catch(() => {});
+      await this.clickToken(w, rNow.moreToken);
       let delBtn = null;
       for (let i = 0; i < 15; i++) {
         await sleep(150);
@@ -1251,7 +1223,7 @@ export class TeleAgent {
         }
       }
       if (delBtn && !promptNode) {
-        await this.click(w, delBtn.token, 'foreground').catch(() => {});
+        await this.clickToken(w, delBtn.token);
         for (let i = 0; i < 20 && !promptNode; i++) {
           await sleep(200);
           promptNode = deletePromptNode(await this.read(w));
@@ -1277,7 +1249,7 @@ export class TeleAgent {
       await this.escFg(w);
       throw new Error('Delete dialog buttons not found');
     }
-    await this.click(w, confirmBtn.token, 'foreground').catch(() => {});
+    await this.clickToken(w, confirmBtn.token);
 
     for (let i = 0; i < 30; i++) {
       await sleep(300);
@@ -1287,7 +1259,7 @@ export class TeleAgent {
       if (dlg) {
         if (i === 4 && clean(dlg.value || dlg.label).includes(found.label)) {
           const cb = dialogBtn(now, '删除');
-          if (cb && dialogBtn(now, '取消')) await this.click(w, cb.token, 'foreground').catch(() => {});
+          if (cb && dialogBtn(now, '取消')) await this.clickToken(w, cb.token);
         }
         continue;
       }
@@ -1645,8 +1617,11 @@ export class TeleAgent {
 
   accountLabel() {
     const bad = (t) =>
-      !t || t.length <= 2 || STATUS_RE.test(t) || /内容由 AI|真实准确性|更多操作|获取TeleAgent/.test(t);
-    const pick = (nodes) => {
+      !t ||
+      t.length <= 2 ||
+      STATUS_RE.test(t) ||
+      /内容由 AI|真实准确性|更多操作|获取TeleAgent|积分福利|今日已领/.test(t);
+    const pick = (nodes, w) => {
       const texts = nodes.filter((n) => n.role === 'AXStaticText' && n.frame);
       for (const av of texts) {
         const avText = clean(av.value || av.label);
@@ -1656,27 +1631,41 @@ export class TeleAgent {
           const t = clean(n.value || n.label);
           const dx = n.frame.x - av.frame.x,
             dy = Math.abs(n.frame.y - av.frame.y);
-          if (dx >= 12 && dx <= 80 && dy <= 10 && !bad(t)) {
-            if (/^user_/i.test(t)) return t;
-          }
+          if (dx >= 12 && dx <= 80 && dy <= 10 && !bad(t) && /^user_/i.test(t)) return t;
         }
       }
-      const cand = [];
-      for (const n of texts) {
-        const t = clean(n.value || n.label);
-        if (!bad(t) && /^user_[\w-]+$/i.test(t)) cand.push(t);
-      }
-      return cand[0] || null;
+      const direct = texts.find(
+        (n) => !bad(clean(n.value || n.label)) && /^user_[\w-]+$/i.test(clean(n.value || n.label)),
+      );
+      if (direct) return clean(direct.value || direct.label);
+      // Otherwise take the left-bottom account nickname next to the avatar (any label, e.g. custom nickname).
+      const b = w?.bounds || {};
+      const left = Number(b.x) || 0,
+        bottom = (Number(b.y) || 0) + (Number(b.height ?? b.h) || 800);
+      const cands = texts
+        .filter((n) => {
+          const t = clean(n.value || n.label);
+          return (
+            !bad(t) &&
+            t.length >= 3 &&
+            t.length <= 40 &&
+            n.frame.y >= bottom - 95 &&
+            n.frame.y <= bottom - 8 &&
+            n.frame.x >= left &&
+            n.frame.x <= left + 240
+          );
+        })
+        .sort((a, b2) => a.frame.x - b2.frame.x || a.frame.y - b2.frame.y);
+      return cands.length ? clean(cands[0].value || cands[0].label) : null;
     };
     return this.serial(async () => {
       try {
-        let w = await this.win();
-        w = await this.normalizeWindow(w).catch(() => w);
+        const w = await this.win();
         let nodes = await this.read(w);
-        const first = pick(nodes);
+        const first = pick(nodes, w);
         if (first) return first;
         nodes = await this.ensureSidebarOpen(w).catch(() => nodes);
-        const second = pick(nodes);
+        const second = pick(nodes, w);
         if (second) return second;
       } catch {}
       return '本机 TeleAgent';
