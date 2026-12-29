@@ -366,7 +366,7 @@ export class TeleAgent {
   async getDriver() {
     if (!this.driver) {
       const { CuaDriver } = await import('@trycua/cua-driver');
-      this.driver = CuaDriver.create({ embedded: true });
+      this.driver = CuaDriver.create();
     }
     return this.driver;
   }
