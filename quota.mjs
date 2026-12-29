@@ -87,17 +87,23 @@ function userDataRoots(env = process.env) {
 function cacheDirs() {
   const dirs = [];
   for (const root of userDataRoots()) {
-    const base = join(root, 'Cache', 'Cache_Data');
-    if (fs.existsSync(base)) dirs.push(base);
-    const parts = join(root, 'Partitions');
+    const bases = [root];
     try {
-      for (const name of fs.readdirSync(parts)) {
-        const d = join(parts, name, 'Cache', 'Cache_Data');
-        if (fs.existsSync(d)) dirs.push(d);
-      }
+      const owner = JSON.parse(fs.readFileSync(join(root, 'current-owner.json'), 'utf8'))?.ownerDir;
+      if (owner) bases.push(join(root, 'users', owner));
     } catch {}
+    for (const base of bases) {
+      const d = join(base, 'Cache', 'Cache_Data');
+      if (fs.existsSync(d)) dirs.push(d);
+      try {
+        for (const name of fs.readdirSync(join(base, 'Partitions'))) {
+          const pd = join(base, 'Partitions', name, 'Cache', 'Cache_Data');
+          if (fs.existsSync(pd)) dirs.push(pd);
+        }
+      } catch {}
+    }
   }
-  return dirs;
+  return [...new Set(dirs)];
 }
 
 function localDateStr(d = new Date()) {

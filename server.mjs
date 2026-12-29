@@ -75,7 +75,14 @@ export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.
       }
       if ((url.pathname === '/v1/quota' || url.pathname === '/v1/usage') && req.method === 'GET') {
         const q = readTeleAgentQuota();
-        return send(q.ok ? 200 : 404, q);
+        let account = '';
+        if (typeof agent.accountLabel === 'function') {
+          account = await Promise.race([
+            Promise.resolve(agent.accountLabel()).catch(() => ''),
+            new Promise((r) => setTimeout(() => r(''), 5000)),
+          ]).catch(() => '');
+        }
+        return send(q.ok ? 200 : 404, account ? { ...q, account } : q);
       }
       if (url.pathname === '/v1/sessions' && req.method === 'GET') {
         return send(200, await agent.listSessions());
@@ -164,7 +171,7 @@ export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const cfg = ensureBridgeConfig();
+  const cfg = ensureBridgeConfig(process.env.CUT_BRIDGE_FILE || BRIDGE_FILE);
   const bridge = startBridge(cfg);
   await bridge.listen();
   console.log(`cut bridge listening on http://127.0.0.1:${bridge.server.address().port}`);

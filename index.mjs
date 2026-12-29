@@ -1,10 +1,52 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+
+export function isConnectionRefused(e) {
+  if (!e || e.name === 'AbortError' || e.name === 'TimeoutError') return false;
+  const codes = [e.code, e.cause?.code].map((c) => String(c || '').toUpperCase());
+  if (codes.includes('ECONNREFUSED') || codes.includes('CONNECTIONREFUSED')) return true;
+  return /econnrefused|connectionrefused|unable to connect/i.test(String(e.message || ''));
+}
+
+export function resolveNodeBin() {
+  if (process.env.CUT_NODE_BIN) return process.env.CUT_NODE_BIN;
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync('where.exe', ['node'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const hit = out
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => s.toLowerCase().endsWith('node.exe') && fs.existsSync(s));
+      if (hit) return hit;
+    } catch {
+      /* Fall back to standard install directory or PATH below. */
+    }
+    const def = join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe');
+    if (fs.existsSync(def)) return def;
+  }
+  return 'node';
+}
+
+export function launchNodeBridge(configFile) {
+  const script = fileURLToPath(new URL('./server.mjs', import.meta.url));
+  const child = spawn(resolveNodeBin(), [script], {
+    cwd: dirname(script),
+    env: { ...process.env, CUT_BRIDGE_FILE: configFile },
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  });
+  child.on?.('error', () => {});
+  child.unref?.();
+}
 
 const run = promisify(execFile);
 const ID = 'cut';
@@ -66,6 +108,7 @@ export function createPlugin({
 } = {}) {
   let cached = loadCache(cacheFile);
   let wakeController = new AbortController();
+  let launching = null;
 
   const readCfg = () => {
     try {
@@ -102,11 +145,19 @@ export function createPlugin({
         }
         return;
       }
-      // Windows / Linux have no TCC per-app attribution: run the bridge as its own node process.
-      const script = fileURLToPath(new URL('./server.mjs', import.meta.url));
-      const child = spawn('node', [script], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.unref();
+      launchNodeBridge(configFile);
     });
+
+  const ensureBridgeStarted = () => {
+    if (!launching) {
+      launching = Promise.resolve()
+        .then(() => launchCutApp())
+        .finally(() => {
+          launching = null;
+        });
+    }
+    return launching;
+  };
 
   const bridgeFetch = async (path, { method = 'GET', body, signal } = {}, allowStart = false) => {
     const { port, key } = readCfg();
@@ -122,20 +173,30 @@ export function createPlugin({
     try {
       return await send(signal);
     } catch (e) {
-      const refused = e?.cause?.code === 'ECONNREFUSED';
-      if (!allowStart || !refused) throw e;
-      // ECONNREFUSED means no request bytes reached the bridge, so starting and retrying is safe.
-      await launchCutApp();
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 500));
-        try {
-          return await send(signal);
-        } catch (retryErr) {
-          if (retryErr?.cause?.code !== 'ECONNREFUSED') throw retryErr;
-        }
-      }
-      throw new Error('cut bridge did not start listening in time');
+      if (!allowStart || !isConnectionRefused(e)) throw e;
     }
+    // Connection refused means no bytes reached a local bridge; starting and retrying is safe.
+    let launchErr = null;
+    try {
+      await ensureBridgeStarted();
+    } catch (err) {
+      launchErr = err;
+    }
+    let lastErr = null;
+    for (let i = 0; i < 30; i++) {
+      if (signal?.aborted) throw signal.reason || new Error('aborted');
+      await new Promise((r) => setTimeout(r, 500));
+      try {
+        return await send(signal);
+      } catch (retryErr) {
+        lastErr = retryErr;
+        if (!isConnectionRefused(retryErr)) throw retryErr;
+      }
+    }
+    const why = launchErr?.message || lastErr?.message || 'connection refused';
+    throw new Error(
+      `无法连接本地 cut 桥接（http://127.0.0.1:${port}）：${why}。请确认桥接已启动（npm start），Windows 请确认 Node.js 在 PATH 中`,
+    );
   };
 
   const chatFetch = async (input, init = {}) => {
@@ -206,12 +267,13 @@ export function createPlugin({
     },
     auth: {
       provider: ID,
+      single: true,
       maxConcurrency: Number(process.env.CUT_PLUGIN_MAX_CONCURRENCY) || 8,
       methods: [
         {
           type: 'api',
           keyless: true,
-          label: `Enable ${DISPLAY_NAME}`,
+          label: '本机 TeleAgent（免密钥启用）',
           authorize: async () => ({ type: 'success', key: 'local' }),
         },
       ],
@@ -219,8 +281,8 @@ export function createPlugin({
       usage: async (_getAuth, _provider, opts) => {
         try {
           const signal = opts?.signal
-            ? AbortSignal.any([opts.signal, AbortSignal.timeout(15000)])
-            : AbortSignal.timeout(15000);
+            ? AbortSignal.any([opts.signal, AbortSignal.timeout(20000)])
+            : AbortSignal.timeout(20000);
           const r = await bridgeFetch('/v1/quota', { method: 'GET', signal }, true);
           const data = await r.json().catch(() => null);
           const balance = Number(data?.balance);
@@ -232,9 +294,15 @@ export function createPlugin({
             typeof data.balanceText === 'string' && data.balanceText
               ? data.balanceText
               : `${balance.toLocaleString('en-US', { maximumFractionDigits: 2 })} 积分`;
-          return { kind: 'balance', balance: text, windows: [] };
+          return {
+            kind: 'balance',
+            plan: typeof data.plan === 'string' && data.plan ? data.plan : 'TeleAgent',
+            user: typeof data.account === 'string' && data.account ? data.account : '本机 TeleAgent',
+            balance: text,
+            windows: [],
+          };
         } catch (e) {
-          return { error: e?.message || '读取 TeleAgent 积分失败', windows: [] };
+          return { error: e?.message || '读取 TeleAgent 积分失败', windows: [], signIn: 'kept' };
         }
       },
     },

@@ -1590,6 +1590,49 @@ export class TeleAgent {
     }
   }
 
+  accountLabel() {
+    if (this._accountCache && Date.now() - this._accountCache.at < 30000) {
+      return Promise.resolve(this._accountCache.value);
+    }
+    return this.serial(async () => {
+      try {
+        const w = await this.win();
+        const nodes = await this.read(w);
+        const wf = nodes.find((n) => n.role === 'AXWindow')?.frame || {
+          x: 0,
+          y: 0,
+          w: 1920,
+          h: 1080,
+        };
+        const wx = Number(wf.x) || 0,
+          wy = Number(wf.y) || 0,
+          ww = Number(wf.w) || 1920,
+          wh = Number(wf.h) || 1080;
+        const items = nodes
+          .filter((n) => {
+            if (n.role !== 'AXStaticText' || !n.frame) return false;
+            const t = clean(n.value || n.label);
+            if (!t || t.length <= 2 || STATUS_RE.test(t)) return false;
+            return (
+              n.frame.x >= wx + 20 &&
+              n.frame.x <= wx + Math.min(360, ww * 0.4) &&
+              n.frame.y >= wy + wh - 70 &&
+              n.frame.y <= wy + wh
+            );
+          })
+          .map((n) => clean(n.value || n.label));
+        const value =
+          items.find((t) => /^user_/i.test(t)) ||
+          items.sort((a, b) => b.length - a.length)[0] ||
+          '本机 TeleAgent';
+        this._accountCache = { at: Date.now(), value };
+        return value;
+      } catch {
+        return '本机 TeleAgent';
+      }
+    });
+  }
+
   async doctor() {
     return this.serial(async () => {
       const w = await this.win();
