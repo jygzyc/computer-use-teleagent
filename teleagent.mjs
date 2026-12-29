@@ -437,7 +437,57 @@ export class TeleAgent {
     const list = titled.length ? titled : mains;
     if (list.length !== 1) throw new Error('Expected one open TeleAgent main window');
     const main = list[0];
-    return { pid: main.pid, windowId: main.windowId, wid: Number(main.windowId), title: main.title };
+    return {
+      pid: main.pid,
+      windowId: main.windowId,
+      wid: Number(main.windowId),
+      title: main.title,
+      bounds: main.bounds || main.frame || null,
+    };
+  }
+
+  async normalizeWindow(w, { width = 1200, height = 800 } = {}) {
+    const driver = await this.getDriver();
+    let sw = 1920,
+      sh = 1080;
+    try {
+      const gs = await driver.getScreenSize({});
+      const sj = JSON.parse(gs?.structuredJson || '{}');
+      if (Number(sj.width) > 0) sw = Number(sj.width);
+      if (Number(sj.height) > 0) sh = Number(sj.height);
+    } catch {}
+    const b = w?.bounds || {};
+    const curW = Number(b.width ?? b.w) || width;
+    const curH = Number(b.height ?? b.h) || height;
+    const targetW = Math.max(800, Math.min(width, Math.max(800, sw - 40)));
+    const targetH = Math.max(560, Math.min(height, Math.max(560, sh - 120)));
+    const needResize = Math.abs(curW - targetW) > 20 || Math.abs(curH - targetH) > 20;
+    const nx = Number(b.x) || 0,
+      ny = Number(b.y) || 0;
+    const x = Math.max(8, Math.min(nx, Math.max(8, sw - targetW - 8)));
+    const y = Math.min(48, Math.max(0, sh - targetH - 100));
+    const offScreen = nx < -20 || ny < -20 || nx + curW > sw + 20;
+    if (needResize || offScreen) {
+      await this.callTool('set_window_frame', {
+        pid: Number(w.pid),
+        window_id: Number(w.wid ?? w.windowId),
+        x: Number(x),
+        y: Number(y),
+        width: Number(targetW),
+        height: Number(targetH),
+      }).catch(() => {});
+      let prev = '';
+      for (let i = 0; i < 10; i++) {
+        await sleep(180);
+        const nw = await this.win();
+        const nb = nw.bounds || {};
+        const sig = `${nb.width ?? nb.w}x${nb.height ?? nb.h}@${nb.x},${nb.y}`;
+        if (sig === prev) return nw;
+        prev = sig;
+      }
+      return this.win();
+    }
+    return w;
   }
 
   async read(w) {
@@ -1300,7 +1350,8 @@ export class TeleAgent {
         status: 400,
       });
     }
-    const w = await this.win();
+    const w0 = await this.win();
+    const w = await this.normalizeWindow(w0).catch(() => w0);
     await this.ensureSidebarOpen(w);
     const deleted = [];
     for (const target of targets.slice(0, 100)) {
@@ -1386,7 +1437,8 @@ export class TeleAgent {
       const prev = resolveOwn();
       if (prev) return claim(prev);
       if (signal?.aborted) await failWithLookup(signal.reason || new Error('aborted'));
-      const w = await this.win();
+      const w0 = await this.win();
+      const w = await this.normalizeWindow(w0).catch(() => w0);
       try {
         await this.newTask(w, signal);
         signal?.throwIfAborted();
@@ -1539,7 +1591,8 @@ export class TeleAgent {
   // Fallback if local SQLite is unavailable on this platform: serialize whole turn via UI as before.
   async askViaUiLocked(prompt, { model, signal, inactivityMs }) {
     signal?.throwIfAborted();
-    const w = await this.win();
+    const w0 = await this.win();
+    const w = await this.normalizeWindow(w0).catch(() => w0);
     await this.newTask(w, signal);
     signal?.throwIfAborted();
     if (model) await this.selectModel(w, model, signal);
@@ -1591,45 +1644,42 @@ export class TeleAgent {
   }
 
   accountLabel() {
-    if (this._accountCache && Date.now() - this._accountCache.at < 30000) {
-      return Promise.resolve(this._accountCache.value);
-    }
+    const bad = (t) =>
+      !t || t.length <= 2 || STATUS_RE.test(t) || /内容由 AI|真实准确性|更多操作|获取TeleAgent/.test(t);
+    const pick = (nodes) => {
+      const texts = nodes.filter((n) => n.role === 'AXStaticText' && n.frame);
+      for (const av of texts) {
+        const avText = clean(av.value || av.label);
+        if (avText.length > 2 || av.frame.y == null) continue;
+        for (const n of texts) {
+          if (n === av) continue;
+          const t = clean(n.value || n.label);
+          const dx = n.frame.x - av.frame.x,
+            dy = Math.abs(n.frame.y - av.frame.y);
+          if (dx >= 12 && dx <= 80 && dy <= 10 && !bad(t)) {
+            if (/^user_/i.test(t)) return t;
+          }
+        }
+      }
+      const cand = [];
+      for (const n of texts) {
+        const t = clean(n.value || n.label);
+        if (!bad(t) && /^user_[\w-]+$/i.test(t)) cand.push(t);
+      }
+      return cand[0] || null;
+    };
     return this.serial(async () => {
       try {
-        const w = await this.win();
-        const nodes = await this.read(w);
-        const wf = nodes.find((n) => n.role === 'AXWindow')?.frame || {
-          x: 0,
-          y: 0,
-          w: 1920,
-          h: 1080,
-        };
-        const wx = Number(wf.x) || 0,
-          wy = Number(wf.y) || 0,
-          ww = Number(wf.w) || 1920,
-          wh = Number(wf.h) || 1080;
-        const items = nodes
-          .filter((n) => {
-            if (n.role !== 'AXStaticText' || !n.frame) return false;
-            const t = clean(n.value || n.label);
-            if (!t || t.length <= 2 || STATUS_RE.test(t)) return false;
-            return (
-              n.frame.x >= wx + 20 &&
-              n.frame.x <= wx + Math.min(360, ww * 0.4) &&
-              n.frame.y >= wy + wh - 70 &&
-              n.frame.y <= wy + wh
-            );
-          })
-          .map((n) => clean(n.value || n.label));
-        const value =
-          items.find((t) => /^user_/i.test(t)) ||
-          items.sort((a, b) => b.length - a.length)[0] ||
-          '本机 TeleAgent';
-        this._accountCache = { at: Date.now(), value };
-        return value;
-      } catch {
-        return '本机 TeleAgent';
-      }
+        let w = await this.win();
+        w = await this.normalizeWindow(w).catch(() => w);
+        let nodes = await this.read(w);
+        const first = pick(nodes);
+        if (first) return first;
+        nodes = await this.ensureSidebarOpen(w).catch(() => nodes);
+        const second = pick(nodes);
+        if (second) return second;
+      } catch {}
+      return '本机 TeleAgent';
     });
   }
 
