@@ -49,7 +49,7 @@
 | 渠道                                       | 方式与命令                                                                                                           | 说明                                                                                                                                                                                                                                                 |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **本地源码目录安装**（通用）               | 获取并解压源码后，在源码根目录执行：<br>`npm ci`<br>`magpie plugin add .`                                            | 直接以本地文件夹方式加载插件。`magpie plugin add .` 是就地引用，**添加后不要移动或删除该源码文件夹**。                                                                                                                                               |
-| **插件安装包 `.tgz`**（通用）              | 在存放安装包的目录执行：<br>`magpie plugin add ./computer-use-teleagent-0.1.1.tgz`                                   | 安装打包好的 npm 插件包。`npm pack` 或 GitHub Releases 附件均可提供该文件。                                                                                                                                                                          |
+| **插件安装包 `.tgz`**（通用）              | 在存放安装包的目录执行：<br>`magpie plugin add ./computer-use-teleagent-0.1.2.tgz`                                   | 安装打包好的 npm 插件包。`npm pack` 或 GitHub Releases 附件均可提供该文件。                                                                                                                                                                          |
 | **Magpie 发现页（GitHub 插件列表）**       | Magpie → `插件` → `发现` → `非官方插件 · GitHub`                                                                     | 任何 GitHub 仓库只要打上 **`magpie-plugin`** topic，并在根目录包含 `package.json` 和入口源码，即可在几分钟内自动出现在该列表中（无需提交到社区仓库）。列表**按仓库的 GitHub Star 数从高到低排序**并显示 Star 数，Magpie 会标注「不审阅非官方插件」。 |
 | **Git 地址或分享链接**（通用机制）         | `magpie plugin add <git仓库地址>`                                                                                    | Magpie 官方支持按 git 仓库地址安装；也支持 `https://usemagpie.ai/p/github/<用户名>/<仓库名>` 形式的详情页链接（在浏览器打开后自动唤起 Magpie 弹出插件详情，由用户自行确认安装）。                                                                    |
 | **Releases 附件 / 源码压缩包**（可选渠道） | `.tgz` 附件用 `magpie plugin add` 安装；源码 zip 解压后运行 `npm ci && npm start`（或在 macOS 上执行 `npm run app`） | 在 Releases 页提供附件时可直接下载。本地也可以用 `npm pack` 自行生成 `.tgz` 插件包（内含运行 JS 代码与 `macos/` 权限容器安装脚本）。                                                                                                                 |
@@ -84,7 +84,7 @@
    magpie provider models cut
    ```
 
-   （如果手上是 `.tgz` 安装包，将 `magpie plugin add .` 换成 `magpie plugin add ./computer-use-teleagent-0.1.1.tgz`，`npm run app` 已安装过时插件在 macOS 上会自动后台拉起 `~/Applications/cut.app`。）
+   （如果手上是 `.tgz` 安装包，将 `magpie plugin add .` 换成 `magpie plugin add ./computer-use-teleagent-0.1.2.tgz`，`npm run app` 已安装过时插件在 macOS 上会自动后台拉起 `~/Applications/cut.app`。）
 
    Windows / Linux 没有 macOS 这种按应用分开的辅助功能授权模型，插件会自动以后台独立 `node server.mjs` 进程运行桥接（不占用 Magpie 权限）；Windows 只需遵守上文的同级权限要求。
 
