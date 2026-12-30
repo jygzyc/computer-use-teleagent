@@ -119,27 +119,30 @@ const safeId = (key) =>
   typeof key === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(key) ? key : null;
 
 export function loadCatalog(env = process.env) {
-  try {
-    const home = homedir();
-    const bases = env.TELEAGENT_DATA_DIR
-      ? [env.TELEAGENT_DATA_DIR]
-      : [
-          join(home, '.local', 'share', 'TeleAgent'),
-          join(home, 'Library', 'Application Support', 'TeleAgent'),
-          env.APPDATA ? join(env.APPDATA, 'TeleAgent') : '',
-          env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'TeleAgent') : '',
-          join(home, '.config', 'TeleAgent'),
-        ].filter(Boolean);
-    for (const base of bases) {
+  const home = homedir();
+  const defaults = [
+    join(home, '.local', 'share', 'TeleAgent'),
+    join(home, 'Library', 'Application Support', 'TeleAgent'),
+    env.APPDATA ? join(env.APPDATA, 'TeleAgent') : '',
+    env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'TeleAgent') : '',
+    join(home, '.config', 'TeleAgent'),
+  ].filter(Boolean);
+  // An invalid override (e.g. a user subdir without current-owner.json, as inherited from a
+  // TeleAgent terminal session) must not hide the standard data roots: try it first, then fall
+  // back to the defaults instead of silently returning an empty catalog. Per-base errors also
+  // fall through to the next base rather than aborting the whole lookup.
+  const bases = env.TELEAGENT_DATA_DIR ? [env.TELEAGENT_DATA_DIR, ...defaults] : defaults;
+  for (const base of bases) {
+    try {
       if (!fs.existsSync(join(base, 'current-owner.json'))) continue;
       const owner = JSON.parse(fs.readFileSync(join(base, 'current-owner.json'), 'utf8'))?.ownerDir;
       if (!owner) continue;
       const catalog = JSON.parse(fs.readFileSync(join(base, 'users', owner, 'model-catalog.json'), 'utf8'));
       const groups = catalog?.state?.catalog?.groups ?? [];
       return groups.flatMap((g) => g.models || []);
+    } catch {
+      /* Optional local catalog metadata; try the next base. */
     }
-  } catch {
-    /* Optional local catalog metadata. */
   }
   return [];
 }
@@ -342,6 +345,11 @@ function pageMatchesPrompt(nodes, prompt) {
   return hay.includes(tail);
 }
 
+// Driver-level failures that leave the cached runtime unusable; probes must rethrow them so
+// serial() can reset the driver (see resetDriverOnFatal) instead of masking them as UI errors.
+const FATAL_DRIVER_TAGS = ['Protocol', 'Transport', 'Shutdown', 'Worker'];
+const isFatalDriverError = (e) => FATAL_DRIVER_TAGS.includes(e?.tag);
+
 export class TeleAgent {
   constructor({
     driver = null,
@@ -350,6 +358,7 @@ export class TeleAgent {
     maxConcurrent = null,
   } = {}) {
     this.driver = driver;
+    this.injectedDriver = !!driver;
     this.inactivityMs = inactivityMs;
     this.permissionMode = permissionMode;
     this.slots = new Slots(maxConcurrent || defaultMaxConcurrent());
@@ -362,12 +371,33 @@ export class TeleAgent {
   }
 
   serial(fn) {
-    const job = this.tail.then(fn, fn);
+    const job = this.tail.then(fn, fn).catch((e) => {
+      this.resetDriverOnFatal(e);
+      throw e;
+    });
     this.tail = job.then(
       () => {},
       () => {},
     );
     return job;
+  }
+
+  // A broken in-process runtime (e.g. DriverError.Protocol after an interrupted call) fails every
+  // later call forever because getDriver() caches the instance. Drop it on driver-level errors so
+  // the next request recreates a fresh runtime instead of requiring a manual bridge restart.
+  // Injected test drivers are never dropped.
+  resetDriverOnFatal(e) {
+    if (this.injectedDriver || !this.driver || !isFatalDriverError(e)) return;
+    const broken = this.driver;
+    this.driver = null;
+    (async () => {
+      try {
+        await broken.shutdown();
+      } catch {}
+      try {
+        broken.uniffiDestroy();
+      } catch {}
+    })();
   }
 
   async getDriver() {
@@ -424,7 +454,8 @@ export class TeleAgent {
             a.running !== false && (/teleagent/i.test(a.name || '') || /teleagent/i.test(a.bundleId || '')),
         )
         .map((a) => a.pid);
-    } catch {
+    } catch (e) {
+      if (isFatalDriverError(e)) throw e;
       pids = [];
     }
     if (!pids.length) {
@@ -435,7 +466,8 @@ export class TeleAgent {
           .filter((w) => /teleagent/i.test(w.appName || ''))
           .map((w) => w.pid)
           .filter(Boolean);
-      } catch {
+      } catch (e) {
+        if (isFatalDriverError(e)) throw e;
         pids = [];
       }
     }
@@ -469,7 +501,9 @@ export class TeleAgent {
       const sj = JSON.parse(gs?.structuredJson || '{}');
       if (Number(sj.width) > 0) sw = Number(sj.width);
       if (Number(sj.height) > 0) sh = Number(sj.height);
-    } catch {}
+    } catch (e) {
+      if (isFatalDriverError(e)) throw e;
+    }
     const b = w?.bounds || {};
     const curW = Number(b.width ?? b.w) || width;
     const curH = Number(b.height ?? b.h) || height;
