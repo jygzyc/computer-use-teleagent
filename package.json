@@ -1,7 +1,7 @@
 {
   "name": "computer-use-teleagent",
   "version": "0.1.1",
-  "description": "TeleAgent desktop as a standard OpenAI-compatible HTTP provider via pure-JS computer use (works standalone or as a Magpie/OpenCode plugin)",
+  "description": "TeleAgent desktop as a standard OpenAI-compatible HTTP provider via desktop automation (works standalone or as a Magpie/OpenCode plugin)",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": {
@@ -36,8 +36,8 @@
   "magpie": {
     "name": "Computer Use TeleAgent",
     "summary": {
-      "en": "Use TeleAgent desktop via pure-JS computer use as an OpenAI-compatible model provider.",
-      "zh": "用纯 JS 桌面自动化把本机 TeleAgent 客户端变成 OpenAI 兼容模型供应商。"
+      "en": "Use TeleAgent desktop via desktop automation as an OpenAI-compatible model provider.",
+      "zh": "用桌面自动化把本机 TeleAgent 客户端变成 OpenAI 兼容模型供应商。"
     },
     "icon": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23125ccc'/%3E%3Cpath d='M15 20h34v24H15z' fill='none' stroke='white' stroke-width='4'/%3E%3Cpath d='M25 32h14M32 25v14' stroke='white' stroke-width='4'/%3E%3C/svg%3E",
     "maxConcurrency": 8

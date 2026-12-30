@@ -41,6 +41,8 @@ export function ensureBridgeConfig(file = BRIDGE_FILE) {
 
 export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.0.1' }) {
   let lastModels = [];
+  let refreshing;
+  let modelsUntil = 0;
   try {
     const cached = JSON.parse(
       fs.readFileSync(join(homedir(), '.config', 'cut', 'models.json'), 'utf8'),
@@ -106,8 +108,20 @@ export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.
       }
       if (url.pathname === '/v1/models') {
         try {
-          const live = await agent.listModels();
-          if (Array.isArray(live) && live.length) lastModels = live;
+          if (Date.now() >= modelsUntil || url.searchParams.get('refresh') === '1') {
+            refreshing ??= agent
+              .listModels()
+              .then((live) => {
+                if (live?.length) {
+                  lastModels = live;
+                  modelsUntil = Date.now() + 60000;
+                }
+              })
+              .finally(() => {
+                refreshing = undefined;
+              });
+            await refreshing;
+          }
         } catch (e) {
           if (!lastModels.length) throw e;
         }
