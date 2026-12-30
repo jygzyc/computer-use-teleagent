@@ -345,6 +345,11 @@ function pageMatchesPrompt(nodes, prompt) {
   return hay.includes(tail);
 }
 
+// Driver-level failures that leave the cached runtime unusable; probes must rethrow them so
+// serial() can reset the driver (see resetDriverOnFatal) instead of masking them as UI errors.
+const FATAL_DRIVER_TAGS = ['Protocol', 'Transport', 'Shutdown', 'Worker'];
+const isFatalDriverError = (e) => FATAL_DRIVER_TAGS.includes(e?.tag);
+
 export class TeleAgent {
   constructor({
     driver = null,
@@ -382,9 +387,7 @@ export class TeleAgent {
   // the next request recreates a fresh runtime instead of requiring a manual bridge restart.
   // Injected test drivers are never dropped.
   resetDriverOnFatal(e) {
-    const tag = e?.tag;
-    if (this.injectedDriver || !this.driver) return;
-    if (!['Protocol', 'Transport', 'Shutdown', 'Worker'].includes(tag)) return;
+    if (this.injectedDriver || !this.driver || !isFatalDriverError(e)) return;
     const broken = this.driver;
     this.driver = null;
     (async () => {
@@ -451,7 +454,8 @@ export class TeleAgent {
             a.running !== false && (/teleagent/i.test(a.name || '') || /teleagent/i.test(a.bundleId || '')),
         )
         .map((a) => a.pid);
-    } catch {
+    } catch (e) {
+      if (isFatalDriverError(e)) throw e;
       pids = [];
     }
     if (!pids.length) {
@@ -462,7 +466,8 @@ export class TeleAgent {
           .filter((w) => /teleagent/i.test(w.appName || ''))
           .map((w) => w.pid)
           .filter(Boolean);
-      } catch {
+      } catch (e) {
+        if (isFatalDriverError(e)) throw e;
         pids = [];
       }
     }
@@ -496,7 +501,9 @@ export class TeleAgent {
       const sj = JSON.parse(gs?.structuredJson || '{}');
       if (Number(sj.width) > 0) sw = Number(sj.width);
       if (Number(sj.height) > 0) sh = Number(sj.height);
-    } catch {}
+    } catch (e) {
+      if (isFatalDriverError(e)) throw e;
+    }
     const b = w?.bounds || {};
     const curW = Number(b.width ?? b.w) || width;
     const curH = Number(b.height ?? b.h) || height;
