@@ -155,7 +155,10 @@ export function startBridge({ port, key, agent = new TeleAgent(), host = '127.0.
     } catch (e) {
       if (!res.headersSent) {
         const status = e?.status || (e?.name === 'AbortError' ? 499 : 422);
-        send(status, errorBody(e?.message ?? e, status >= 500 ? 'server_error' : 'invalid_request_error'));
+        // UniFFI DriverError messages are bare tags like "DriverError.Protocol"; the actionable
+        // detail lives in inner.reason. Surface it so clients see the real cause.
+        const detail = e?.inner?.reason ? `${e?.message}: ${e.inner.reason}` : (e?.message ?? e);
+        send(status, errorBody(detail, status >= 500 ? 'server_error' : 'invalid_request_error'));
       } else res.end();
     }
   });
