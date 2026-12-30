@@ -1,52 +1,8 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from './store.mjs';
 import { readTeleAgentQuota } from './quota.mjs';
-
-// Electron ignores background Ctrl+V. Deliver printable UTF-16 units to this HWND only.
-// Never send Enter. U+2028 is also normalized by the session store.
-async function writeWindowsDraft(w, prompt, signal) {
-  const text = prompt.replace(/\r\n?|\n/g, '\u2028');
-  if (/[\x00-\x1f\x7f]/.test(text)) throw new Error('Unsupported control character in TeleAgent draft');
-  const hwnd = Number(w.wid),
-    pid = Number(w.pid);
-  if (!Number.isSafeInteger(hwnd) || !Number.isSafeInteger(pid) || hwnd <= 0 || pid <= 0)
-    throw new Error('Invalid TeleAgent window');
-  const command = `
-$ErrorActionPreference='Stop'
-Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-public class Draft {
- [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
- [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool PostMessage(IntPtr h,uint msg,int c,int flags);
- public static void Write(IntPtr h,uint owner,string s){
-   uint pid;
-   for(int i=0;i<s.Length;i++){
-     if(i%64==0){
-       if(GetWindowThreadProcessId(h,out pid)==0 || pid!=owner)throw new Exception("TeleAgent window changed");
-       if(i>0)System.Threading.Thread.Sleep(12);
-     }
-     if(!PostMessage(h,258,s[i],1))throw new Exception("TeleAgent text delivery failed");
-   }
- }
-}
-'@
-[Draft]::Write([IntPtr]${hwnd},${pid},[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())))
-`;
-  await new Promise((resolve, reject) => {
-    const child = execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', command],
-      { windowsHide: true, timeout: 30000, signal },
-      (err) => (err ? reject(err) : resolve()),
-    );
-    child.stdin.on('error', reject);
-    child.stdin.end(Buffer.from(text, 'utf16le').toString('base64'));
-  });
-}
 
 const sleep = (ms, signal) =>
   new Promise((resolve, reject) => {
@@ -589,8 +545,8 @@ export class TeleAgent {
     });
   }
 
-  hotkey(w, keys) {
-    return this.callTool('hotkey', { pid: w.pid, window_id: w.wid, keys, delivery_mode: 'background' });
+  hotkey(w, keys, mode = 'background') {
+    return this.callTool('hotkey', { pid: w.pid, window_id: w.wid, keys, delivery_mode: mode });
   }
 
   findSelector(nodes) {
@@ -941,23 +897,23 @@ export class TeleAgent {
   // Paste once. Never retry a write if the editor is slow to reflect it.
   async paste(w, nodes, prompt, signal) {
     const ed = field(nodes);
-    if (!ed.focused) await this.click(w, ed);
+    const windows = process.platform === 'win32';
+    if (windows || !ed.focused) await this.click(w, ed);
     await sleep(120, signal);
-    if (process.platform === 'win32') {
-      const cur = await this.read(w);
-      if (!this.isFreshComposer(cur) || clean(draftText(field(cur).value)) || btn(cur, '运行')?.enabled)
-        throw new Error('Expected an empty, idle TeleAgent editor');
-      return writeWindowsDraft(w, prompt, signal);
-    }
     const saved = await this.callTool('clipboard_read', { include_text: true });
     const prevText = saved.inner?.text;
     try {
       await this.callTool('clipboard_write', { text: prompt });
       const cur = await this.read(w);
       signal?.throwIfAborted();
-      if (!this.isFreshComposer(cur) || clean(draftText(field(cur).value)))
+      if (
+        !this.isFreshComposer(cur) ||
+        clean(draftText(field(cur).value)) ||
+        (windows && btn(cur, '运行')?.enabled)
+      )
         throw new Error('TeleAgent editor changed before paste');
-      await this.hotkey(w, [modKey(), 'v']);
+      // Electron can drop individual WM_CHAR messages and ignore background Ctrl+V.
+      await this.hotkey(w, [modKey(), 'v'], windows ? 'foreground' : 'background');
       await sleep(200, signal);
     } finally {
       if (typeof prevText === 'string') {
@@ -981,7 +937,12 @@ export class TeleAgent {
       if (isConfirmed?.()) return;
       nodes = await this.read(w);
       if (!this.isFreshComposer(nodes)) throw new Error('TeleAgent left fresh task page during paste');
-      if (normPrompt(draftText(field(nodes).value)) === want) break;
+      const actual = normPrompt(draftText(field(nodes).value));
+      if (actual === want) break;
+      if (i === 19)
+        throw new Error(
+          `TeleAgent paste mismatch (expected ${want.length}, read ${actual.length} characters). Nothing submitted`,
+        );
       await sleep(200, signal);
     }
     let run = null;

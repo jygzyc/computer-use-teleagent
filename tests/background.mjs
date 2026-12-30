@@ -74,3 +74,35 @@ test('model requests share one menu operation and support explicit refresh', asy
     await b.close();
   }
 });
+
+test('Windows pastes a long prompt once and refuses a changed draft', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const a = new TeleAgent();
+  const prompt = '中文😀\r\n\tPi'.repeat(1500);
+  let clipboard = 'original',
+    draft = '',
+    reads = 0;
+  const keys = [];
+  a.isFreshComposer = () => true;
+  a.read = async () => [
+    { role: 'AXTextArea', token: 'editor', value: draft && ++reads > 1 ? draft + 'x' : draft },
+    { role: 'AXButton', label: '运行', enabled: !!draft },
+  ];
+  a.callTool = async (name, args) => {
+    if (name === 'click') return assert.equal(args.element_token, 'editor');
+    if (name === 'clipboard_read') return { inner: { text: clipboard } };
+    if (name === 'clipboard_write') return (clipboard = args.text);
+    assert.equal(name, 'hotkey');
+    keys.push(args);
+    assert.equal(clipboard, prompt);
+    draft = clipboard;
+  };
+  try {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    await assert.rejects(a.typePrompt({ pid: 1, wid: 2 }, prompt), /draft changed/);
+    assert.deepEqual(keys, [{ pid: 1, window_id: 2, keys: ['ctrl', 'v'], delivery_mode: 'foreground' }]);
+    assert.equal(clipboard, 'original');
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+});
