@@ -1,6 +1,6 @@
 {
   "name": "computer-use-teleagent",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TeleAgent desktop as a standard OpenAI-compatible HTTP provider via pure-JS computer use (works standalone or as a Magpie/OpenCode plugin)",
   "type": "module",
   "main": "./opencode.mjs",
